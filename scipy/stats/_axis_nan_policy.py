@@ -69,57 +69,64 @@ def _broadcast_shapes(shapes, axis=None):
 
     # input validation
     if axis is not None:
-        axis = np.atleast_1d(axis)
-        message = '`axis` must be an integer, a tuple of integers, or `None`.'
-        try:
-            with np.errstate(invalid='ignore'):
-                axis_int = axis.astype(int)
-        except ValueError as e:
-            raise AxisError(message) from e
-        if not np.array_equal(axis_int, axis):
-            raise AxisError(message)
-        axis = axis_int
+        if isinstance(axis, int | np.integer):
+            axis = [int(axis)]
+        else:
+            axis = np.atleast_1d(axis)
+            message = '`axis` must be an integer, a tuple of integers, or `None`.'
+            try:
+                with np.errstate(invalid='ignore'):
+                    axis_int = axis.astype(int)
+            except ValueError as e:
+                raise AxisError(message) from e
+            if axis_int.ndim > 1 or not np.array_equal(axis_int, axis):
+                raise AxisError(message)
+            axis = axis_int.tolist()
 
+    # The shapes are short tuples, so plain Python is faster than NumPy here.
     # First, ensure all shapes have same number of dimensions by prepending 1s.
     n_dims = max([len(shape) for shape in shapes])
-    new_shapes = np.ones((len(shapes), n_dims), dtype=int)
-    for row, shape in zip(new_shapes, shapes):
-        row[len(row)-len(shape):] = shape  # can't use negative indices (-0:)
+    new_shapes = [(1,) * (n_dims - len(shape)) + tuple(shape) for shape in shapes]
 
     # Remove the shape elements of the axes to be ignored, but remember them.
     if axis is not None:
-        axis[axis < 0] = n_dims + axis[axis < 0]
-        axis = np.sort(axis)
+        axis = sorted(n_dims + ax if ax < 0 else ax for ax in axis)
         if axis[-1] >= n_dims or axis[0] < 0:
             message = (f"`axis` is out of bounds "
                        f"for array of dimension {n_dims}")
             raise AxisError(message)
 
-        if len(np.unique(axis)) != len(axis):
+        if len(set(axis)) != len(axis):
             raise AxisError("`axis` must contain only distinct elements")
 
-        removed_shapes = new_shapes[:, axis]
-        new_shapes = np.delete(new_shapes, axis, axis=1)
+        removed_shapes = [[shape[ax] for ax in axis] for shape in new_shapes]
+        kept_axes = [i for i in range(n_dims) if i not in axis]
+        new_shapes = [[shape[i] for i in kept_axes] for shape in new_shapes]
 
     # If arrays are broadcastable, shape elements that are 1 may be replaced
     # with a corresponding non-1 shape element. Assuming arrays are
-    # broadcastable, that final shape element can be found with:
-    new_shape = np.max(new_shapes, axis=0)
-    # except in case of an empty array:
-    new_shape *= new_shapes.all(axis=0)
+    # broadcastable, that final shape element is the largest one, except in
+    # case of an empty array (a shape element of 0).
+    new_shape = [max(lengths) if all(lengths) else 0
+                 for lengths in zip(*new_shapes)]
 
     # Among all arrays, there can only be one unique non-1 shape element.
     # Therefore, if any non-1 shape element does not match what we found
     # above, the arrays must not be broadcastable after all.
-    if np.any(~((new_shapes == 1) | (new_shapes == new_shape))):
-        raise ValueError("Array shapes are incompatible for broadcasting.")
+    for shape in new_shapes:
+        for length, new_length in zip(shape, new_shape):
+            if length != 1 and length != new_length:
+                raise ValueError("Array shapes are incompatible for broadcasting.")
 
     if axis is not None:
         # Add back the shape elements that were ignored
-        new_axis = axis - np.arange(len(axis))
-        new_shapes = [tuple(np.insert(new_shape, new_axis, removed_shape))
-                      for removed_shape in removed_shapes]
-        return new_shapes
+        result = []
+        for removed_shape in removed_shapes:
+            removed = iter(removed_shape)
+            kept = iter(new_shape)
+            result.append(tuple(next(removed) if i in axis else next(kept)
+                                for i in range(n_dims)))
+        return result
     else:
         return tuple(new_shape)
 
@@ -212,8 +219,8 @@ def _masked_arrays_2_sentinel_arrays(samples):
     # return without modifying arrays if none have a mask
     has_mask = False
     for sample in samples:
-        mask = getattr(sample, 'mask', False)
-        has_mask = has_mask or np.any(mask)
+        mask = getattr(sample, 'mask', None)
+        has_mask = has_mask or (mask is not None and np.any(mask))
     if not has_mask:
         return samples, None  # None means there is no sentinel value
 
@@ -441,6 +448,12 @@ def _axis_nan_policy_factory(tuple_to_result, default_axis=0,
         is_too_small = too_small
 
     def axis_nan_policy_decorator(hypotest_fun_in):
+        # The signature of `hypotest_fun_in` does not change, so inspect it here
+        # once instead of in every call of the wrapper.
+        fun_params = list(inspect.signature(hypotest_fun_in).parameters)
+        fun_argspec = inspect.getfullargspec(hypotest_fun_in)
+        fun_maxarg = np.inf if fun_argspec.varargs else len(fun_argspec.args)
+
         @wraps(hypotest_fun_in)
         def axis_nan_policy_wrapper(*args, _no_deco=False, **kwds):
 
@@ -473,16 +486,14 @@ def _axis_nan_policy_factory(tuple_to_result, default_axis=0,
             # dealt with separately.
 
             # Check for intersection between positional and keyword args
-            params = list(inspect.signature(hypotest_fun_in).parameters)
+            params = fun_params
             if n_samples is None:
                 # Give unique names to each positional sample argument
                 # Note that *args can't be provided as a keyword argument
                 params = [f"arg{i}" for i in range(len(args))] + params[1:]
 
             # raise if there are too many positional args
-            maxarg = (np.inf if inspect.getfullargspec(hypotest_fun_in).varargs
-                      else len(inspect.getfullargspec(hypotest_fun_in).args))
-            if len(args) > maxarg:  # let the function raise the right error
+            if len(args) > fun_maxarg:  # let the function raise the right error
                 hypotest_fun_in(*args, **kwds)
 
             # raise if multiple values passed for same parameter
@@ -555,7 +566,8 @@ def _axis_nan_policy_factory(tuple_to_result, default_axis=0,
                 samples = [xp_ravel(sample) for sample in samples]
             else:
                 # don't ignore any axes when broadcasting if paired
-                samples = _broadcast_arrays(samples, axis=axis if not paired else None)
+                samples = _broadcast_arrays(samples, axis=axis if not paired else None,
+                                             xp=xp)
                 axis = (axis,) if np.isscalar(axis) else axis
                 n_axes = len(axis)
                 # move all axes in `axis` to the end to be raveled

@@ -433,6 +433,29 @@ class DescriptiveStats(Benchmark):
         stats.mode(self.levels, axis=0)
 
 
+class AxisNanPolicyOverhead(Benchmark):
+    # With small samples, most of the time of these calls is spent in the
+    # `_axis_nan_policy` decorator, not in the statistical computation.
+    param_names = ['function']
+    params = [
+        ['sem', 'gmean', 'ttest_ind', 'mannwhitneyu', 'kruskal']
+    ]
+
+    def setup(self, function):
+        rng = np.random.default_rng(12345678)
+        n_samples = {'sem': 1, 'gmean': 1, 'ttest_ind': 2,
+                     'mannwhitneyu': 2, 'kruskal': 3}[function]
+        self.samples_1d = [rng.random(20) for _ in range(n_samples)]
+        self.samples_2d = [rng.random((5, 20)) for _ in range(n_samples)]
+        self.function = getattr(stats, function)
+
+    def time_1d(self, function):
+        self.function(*self.samples_1d)
+
+    def time_2d(self, function):
+        self.function(*self.samples_2d, axis=-1)
+
+
 class GaussianKDE(Benchmark):
     param_names = ['points']
     params = [10, 6400]

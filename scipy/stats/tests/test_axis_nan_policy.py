@@ -15,6 +15,7 @@ import numpy as np
 from numpy.testing import assert_allclose, assert_equal
 from scipy import stats, special
 from scipy.stats._axis_nan_policy import (_masked_arrays_2_sentinel_arrays,
+                                          _broadcast_shapes,
                                           SmallSampleWarning,
                                           too_small_nd_omit, too_small_nd_not_omit,
                                           too_small_1d_omit, too_small_1d_not_omit)
@@ -1518,3 +1519,41 @@ def test__broadcast_concatenate(xp):
             assert a[i, j, k, l, m, n] == c[i, j, k, l, m, n]
         else:
             assert b[i, j, k, l - a.shape[-3], m, n] == c[i, j, k, l, m, n]
+
+
+@pytest.mark.parametrize('shapes, axis, ref', [
+    ([(3, 1), (1, 4)], None, (3, 4)),
+    ([(2, 3), (3,)], None, (2, 3)),
+    ([(0, 3), (1, 3)], None, (0, 3)),
+    ([(), (2,)], None, (2,)),
+    ([(2, 3), (5, 3)], 0, [(2, 3), (5, 3)]),
+    ([(2, 3), (5, 1)], np.int64(0), [(2, 3), (5, 3)]),
+    ([(2, 3), (2, 1)], True, [(2, 3), (2, 1)]),
+    ([(2, 3), (3,)], -1, [(2, 3), (2, 3)]),
+    ([(2, 3), (3,)], 1.0, [(2, 3), (2, 3)]),
+    ([(2, 3, 4), (3, 1)], (0, -1), [(2, 3, 4), (1, 3, 1)]),
+    ([(2, 3, 4), (5, 3, 6)], [2, 0], [(2, 3, 4), (5, 3, 6)]),
+])
+def test_broadcast_shapes(shapes, axis, ref):
+    # Broadcasting ignores the shape elements along `axis`.
+    assert _broadcast_shapes(shapes, axis) == ref
+
+
+@pytest.mark.parametrize('axis, message', [
+    (1.5, "`axis` must be an integer, a tuple of integers, or `None`."),
+    ('a', "`axis` must be an integer, a tuple of integers, or `None`."),
+    (np.array([[0]]), "`axis` must be an integer, a tuple of integers, or `None`."),
+    (2, "`axis` is out of bounds for array of dimension 2"),
+    ((0, -3), "`axis` is out of bounds for array of dimension 2"),
+    ((1, -1), "`axis` must contain only distinct elements"),
+])
+def test_broadcast_shapes_invalid_axis(axis, message):
+    with pytest.raises(AxisError, match=re.escape(message)):
+        _broadcast_shapes([(2, 3), (2, 3)], axis)
+
+
+@pytest.mark.parametrize('axis', [None, 0])
+def test_broadcast_shapes_incompatible(axis):
+    message = "Array shapes are incompatible for broadcasting."
+    with pytest.raises(ValueError, match=re.escape(message)):
+        _broadcast_shapes([(2, 3), (2, 4)], axis)
