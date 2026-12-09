@@ -3597,7 +3597,8 @@ class TestMoments:
     testcase_moment_accuracy = rng.random(42)
 
     @pytest.mark.parametrize('size', [10, (10, 2)])
-    @pytest.mark.parametrize('m, c', list(product((0, 1, 2, 3), (None, 0, 1))))
+    @pytest.mark.parametrize('m, c',
+                             list(product((0, 1, 2, 3, 4, 5, 8), (None, 0, 1))))
     def test_moment_center_scalar_moment(self, size, m, c, xp):
         rng = np.random.default_rng(6581432544381372042)
         x = xp.asarray(rng.random(size=size))
@@ -3605,6 +3606,15 @@ class TestMoments:
         c = xp.mean(x, axis=0) if c is None else c
         ref = xp.sum((x - c)**m, axis=0)/x.shape[0]
         xp_assert_close(res, ref, atol=1e-16)
+
+    @pytest.mark.parametrize('order', [np.inf, -np.inf, 1e300])
+    def test_moment_large_order(self, order, xp):
+        # Large and infinite orders are not converted to an int.
+        rng = np.random.default_rng(3958416024725361046)
+        x = xp.asarray(rng.random(size=20))
+        res = stats.moment(x, order)
+        ref = xp.mean((x - xp.mean(x))**order)
+        xp_assert_close(res, ref)
 
     @pytest.mark.parametrize('size', [10, (10, 2)])
     @pytest.mark.parametrize('c', (None, 0, 1))

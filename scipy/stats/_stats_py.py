@@ -1168,6 +1168,11 @@ def moment(a, order=1, axis=0, nan_policy='propagate', *, center=None):
         order = xp.reshape(order, (-1,) + (1,)*a.ndim)
         return _moment(a, order, axis=-1, center=center)
     else:
+        # `_moment` is faster with a Python int `order`. For large or infinite
+        # orders, repeated squaring has no advantage, so keep the array.
+        if (not is_lazy_array(order) and xp.isdtype(order.dtype, 'real floating')
+                and 1 <= order <= 64):
+            order = int(order)
         res = _moment(a, order, axis=-1, center=center)
         return res[()] if res.ndim == 0 else res
 
@@ -1203,6 +1208,20 @@ def _demean(a, mean, axis, *, xp, precision_warning=True):
     return a_zero_mean
 
 
+def _integer_power(x, n):
+    # `x**n` for an integer `n >= 1` by repeated squaring. For NumPy arrays,
+    # `x**n` with `n` other than 2 calls `pow` for each element, which is
+    # many times slower than these few multiplications.
+    res = None
+    while True:
+        if n & 1:
+            res = x if res is None else res * x
+        n >>= 1
+        if not n:
+            return res
+        x = x * x
+
+
 def _moment(a, order, axis, *, center=None, xp=None):
     """Vectorized calculation of raw moment about specified center
 
@@ -1211,12 +1230,15 @@ def _moment(a, order, axis, *, center=None, xp=None):
     """
     xp = array_namespace(a) if xp is None else xp
 
+    int_order = order if isinstance(order, int) and order >= 1 else None
     order = xp.asarray(order, dtype=a.dtype, device=xp_device(a))
     order_0 = order == 0
     order_1 = (order == 1) & (center is None)
     center = xp.mean(a, axis=axis, keepdims=True) if center is None else center
     a_zero_mean = _demean(a, center, axis, xp=xp)
-    res = xp.mean(a_zero_mean**order, axis=axis, keepdims=True)
+    a_power = (a_zero_mean**order if int_order is None
+               else _integer_power(a_zero_mean, int_order))
+    res = xp.mean(a_power, axis=axis, keepdims=True)
     if a.shape[-1] > 0 and (is_lazy_array(res)
                                 or xp.any(order_0) or xp.any(order_1)):
         res = xp.where(order_0, xp.ones_like(res), res)
